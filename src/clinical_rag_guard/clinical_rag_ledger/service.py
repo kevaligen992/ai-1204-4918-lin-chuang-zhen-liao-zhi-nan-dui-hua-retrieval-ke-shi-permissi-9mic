@@ -27,6 +27,11 @@ class ClinicalRagLedgerService:
     def __init__(self, db: GuidelineWalDb, policy: LedgerPolicyConfig | None = None) -> None:
         self._db = db
         self._policy = policy or LedgerPolicyConfig()
+        self._governance_provider: Any | None = None
+
+    def attach_threshold_governance(self, provider: Any) -> None:
+        """Attach an M8 governance hub so ledger exports carry the release basis of active thresholds."""
+        self._governance_provider = provider
 
     @property
     def policy(self) -> LedgerPolicyConfig:
@@ -41,6 +46,7 @@ class ClinicalRagLedgerService:
         snapshot: ActiveEditionSnapshot,
         answer_bundle: RerankedAnswerBundle,
         created_at: str | None = None,
+        threshold_binding: dict[str, Any] | None = None,
     ) -> ClinicalQaReceipt:
         """Compile, verify zero leakage, and persist a Q&A evidence receipt + interceptions in WAL."""
         receipt, events = compile_clinical_qa_receipt(
@@ -51,6 +57,7 @@ class ClinicalRagLedgerService:
             answer_bundle=answer_bundle,
             policy=self._policy,
             created_at=created_at,
+            threshold_binding=threshold_binding,
         )
         payload_dict = receipt.to_dict()
         with self._db.transaction() as conn:
@@ -176,13 +183,22 @@ class ClinicalRagLedgerService:
             bool(r.get("leakage_report", {}).get("passed", False))
             for r in receipts
         )
-        bundle = {
+        bundle: dict[str, Any] = {
             "receipt_count": len(receipts),
             "interception_event_count": len(events),
             "all_zero_leakage_verified": all_zero_leakage,
             "receipts": receipts,
             "interception_events": events,
         }
+        if self._governance_provider is not None:
+            governance = self._governance_provider.governance_snapshot()
+            active_version = self._governance_provider.get_active_version()
+            bundle["threshold_governance"] = {
+                "snapshot": governance,
+                "active_version": active_version.to_dict(include_basis=True),
+                "batches": [b.to_dict() for b in self._governance_provider.list_batches()],
+                "reviews": [r.to_dict() for r in self._governance_provider.list_reviews()],
+            }
         written = atomic_write_json(
             output_path,
             bundle,

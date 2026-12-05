@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import sys
 from pathlib import Path
 from typing import Any
 
+from clinical_rag_guard.abstain_threshold_hub import (
+    AbstainThresholdHubService,
+    ThresholdGovernanceConfig,
+)
 from clinical_rag_guard.clinical_hybrid_search import (
     ClinicalHybridSearchService,
     HybridSearchConfig,
@@ -94,6 +99,15 @@ class ClinicalRagPipeline:
             self.db,
             policy=LedgerPolicyConfig.from_dict(self.policy.get("ledger")),
         )
+        reranker_cfg = RerankerConfig.from_dict(self.policy.get("reranker"))
+        self.threshold_hub = AbstainThresholdHubService(
+            self.db,
+            ThresholdGovernanceConfig.from_dict(self.policy.get("threshold_governance")),
+            baseline_confidence_threshold=reranker_cfg.abstain_confidence_threshold,
+            baseline_ood_distance_threshold=reranker_cfg.ood_distance_threshold,
+            baseline_min_lexical_grounding_ratio=reranker_cfg.min_lexical_grounding_ratio,
+        )
+        self.ledger.attach_threshold_governance(self.threshold_hub)
         self._bootstrapped = False
 
     def bootstrap_sample_corpus(self, *, force: bool = False) -> dict[str, Any]:
@@ -143,6 +157,37 @@ class ClinicalRagPipeline:
             clauses.extend(report.clauses)
         return self.hybrid_search.index_clauses(clauses)
 
+    def submit_doctor_review(
+        self,
+        *,
+        review_id: str,
+        receipt_id: str,
+        review_decision: str,
+        shift_id: str,
+        reject_reason: str = "",
+    ) -> dict[str, Any]:
+        """Ingest one doctor accept/reject verdict into the open batch of a shift (idempotent)."""
+        result = self.threshold_hub.record_review(
+            review_id=review_id,
+            receipt_id=receipt_id,
+            review_decision=review_decision,
+            shift_id=shift_id,
+            reject_reason=reject_reason,
+        )
+        return result.to_dict()
+
+    def revoke_doctor_review(self, review_id: str, reason: str) -> dict[str, Any]:
+        """Revoke a late review record; sealed batches and published versions stay immutable."""
+        return self.threshold_hub.revoke_review(review_id, reason).to_dict()
+
+    def publish_shift_thresholds(self, shift_id: str) -> dict[str, Any]:
+        """Seal a shift batch and, when release gates pass, publish the next single active version."""
+        return self.threshold_hub.publish_shift_batch(shift_id).to_dict()
+
+    def threshold_governance_snapshot(self) -> dict[str, Any]:
+        """Expose active threshold version, batches, and review counters for inspection/export."""
+        return self.threshold_hub.governance_snapshot()
+
     def ask_dialogue(
         self,
         *,
@@ -155,6 +200,16 @@ class ClinicalRagPipeline:
         resolved = self.coref.resolve_dialogue(session_id=session_id, turns=turns)
         search_text = self.coref.compose_search_text(resolved)
         snapshot = self.edition_hub.snapshot_at(query_timestamp)
+
+        # Capture the single active threshold version once for the whole consultation so that
+        # concurrent receipts are bound to the exact thresholds they were evaluated against.
+        binding = self.threshold_hub.bind_for_department(doctor.department)
+        effective_reranker_config = dataclasses.replace(
+            self.reranker.config,
+            abstain_confidence_threshold=binding.confidence_threshold,
+            ood_distance_threshold=binding.ood_distance_threshold,
+            min_lexical_grounding_ratio=binding.min_lexical_grounding_ratio,
+        )
         search_resp = self.hybrid_search.search(
             doctor=doctor,
             query_text=search_text,
@@ -165,6 +220,7 @@ class ClinicalRagPipeline:
             hits=search_resp.hits,
             snapshot=snapshot,
             clinical_domain_signal=resolved.clinical_domain_signal,
+            threshold_override=effective_reranker_config,
         )
         receipt = self.ledger.record_qa_receipt(
             doctor=doctor,
@@ -172,12 +228,14 @@ class ClinicalRagPipeline:
             search_response=search_resp,
             snapshot=snapshot,
             answer_bundle=answer_bundle,
+            threshold_binding=binding.to_dict(),
         )
         return {
             "receipt": receipt.to_dict(),
             "coref": resolved.to_dict(),
             "search": search_resp.to_dict(),
             "rerank": answer_bundle.to_dict(),
+            "threshold_binding": binding.to_dict(),
         }
 
     def run_demo_suite(self) -> dict[str, Any]:
@@ -408,6 +466,22 @@ def _build_parser() -> argparse.ArgumentParser:
     led_p = sub.add_parser("ledger", help="Inspect persisted Q&A evidence receipts and optionally export JSON")
     led_p.add_argument("--limit", type=int, default=20)
     led_p.add_argument("--export-json", default="")
+
+    rev_in = sub.add_parser("review", help="Submit one doctor accept/reject verdict into a shift batch")
+    rev_in.add_argument("--review-id", required=True)
+    rev_in.add_argument("--receipt-id", required=True)
+    rev_in.add_argument("--decision", required=True, choices=["ACCEPT", "REJECT"])
+    rev_in.add_argument("--shift-id", required=True)
+    rev_in.add_argument("--reject-reason", default="")
+
+    rev_cancel = sub.add_parser("review-revoke", help="Revoke a late review record (sealed batches stay immutable)")
+    rev_cancel.add_argument("--review-id", required=True)
+    rev_cancel.add_argument("--reason", required=True)
+
+    pub_p = sub.add_parser("threshold-publish", help="Seal a shift batch and publish the next active threshold version")
+    pub_p.add_argument("--shift-id", required=True)
+
+    sub.add_parser("threshold-status", help="Show active abstention threshold version and governance counters")
     return parser
 
 
@@ -463,6 +537,27 @@ def main(argv: list[str] | None = None) -> int:
         if args.export_json:
             summary = pipeline.ledger.export_ledger_json(args.export_json, limit=args.limit)
             payload["export"] = summary.to_dict()
+    elif args.command == "review":
+        pipeline.bootstrap_sample_corpus()
+        payload = {
+            "mode": "review",
+            "result": pipeline.submit_doctor_review(
+                review_id=args.review_id,
+                receipt_id=args.receipt_id,
+                review_decision=args.decision,
+                shift_id=args.shift_id,
+                reject_reason=args.reject_reason,
+            ),
+        }
+    elif args.command == "review-revoke":
+        pipeline.bootstrap_sample_corpus()
+        payload = {"mode": "review-revoke", "result": pipeline.revoke_doctor_review(args.review_id, args.reason)}
+    elif args.command == "threshold-publish":
+        pipeline.bootstrap_sample_corpus()
+        payload = {"mode": "threshold-publish", "result": pipeline.publish_shift_thresholds(args.shift_id)}
+    elif args.command == "threshold-status":
+        pipeline.bootstrap_sample_corpus()
+        payload = {"mode": "threshold-status", "governance": pipeline.threshold_governance_snapshot()}
     else:
         parser.error(f"Unknown command: {args.command}")
         return 2

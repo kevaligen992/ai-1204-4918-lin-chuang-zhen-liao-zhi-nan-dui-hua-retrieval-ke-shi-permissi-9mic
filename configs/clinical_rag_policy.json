@@ -42,5 +42,15 @@
     "require_zero_revoked_citations": true,
     "require_zero_unauthorized_citations": true,
     "atomic_export_indent": 2
+  },
+  "threshold_governance": {
+    "dept_min_sample_size": 12,
+    "dept_min_reject_count": 2,
+    "hospital_min_sample_size": 24,
+    "shrinkage_prior_strength": 10.0,
+    "max_shift_delta": 0.12,
+    "threshold_floor": 0.30,
+    "threshold_ceiling": 0.92,
+    "reject_quantile": 0.25
   }
 }

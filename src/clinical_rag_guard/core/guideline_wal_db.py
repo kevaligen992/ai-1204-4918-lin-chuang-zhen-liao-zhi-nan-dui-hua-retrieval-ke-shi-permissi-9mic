@@ -84,6 +84,63 @@ CREATE TABLE IF NOT EXISTS audit_interception_events (
     detail TEXT NOT NULL,
     recorded_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS abstain_doctor_reviews (
+    review_id TEXT PRIMARY KEY,
+    receipt_id TEXT NOT NULL,
+    doctor_id TEXT NOT NULL,
+    department TEXT NOT NULL,
+    review_decision TEXT NOT NULL CHECK (review_decision IN ('ACCEPT', 'REJECT')),
+    reject_reason TEXT NOT NULL DEFAULT '',
+    receipt_decision_status TEXT NOT NULL DEFAULT '',
+    calibrated_confidence REAL NOT NULL DEFAULT 0.0,
+    threshold_version_id TEXT NOT NULL DEFAULT '',
+    shift_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'REVOKED')),
+    batch_id TEXT NOT NULL DEFAULT '',
+    revoke_reason TEXT NOT NULL DEFAULT '',
+    review_recorded_at TEXT NOT NULL,
+    revoked_at TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_reviews_batch
+    ON abstain_doctor_reviews (batch_id, status);
+
+CREATE INDEX IF NOT EXISTS idx_reviews_receipt
+    ON abstain_doctor_reviews (receipt_id);
+
+CREATE TABLE IF NOT EXISTS abstain_calibration_batches (
+    batch_id TEXT PRIMARY KEY,
+    shift_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('OPEN', 'PUBLISHED', 'RELEASE_BLOCKED')),
+    opens_at TEXT NOT NULL,
+    sealed_at TEXT NOT NULL DEFAULT '',
+    published_version_id TEXT NOT NULL DEFAULT '',
+    review_count INTEGER NOT NULL DEFAULT 0,
+    reject_count INTEGER NOT NULL DEFAULT 0,
+    blocked_reasons_json TEXT NOT NULL DEFAULT '[]',
+    basis_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS abstain_threshold_versions (
+    version_id TEXT PRIMARY KEY,
+    version_seq INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('BASELINE', 'ACTIVE', 'SUPERSEDED')),
+    source_batch_id TEXT NOT NULL DEFAULT '',
+    published_at TEXT NOT NULL,
+    superseded_at TEXT NOT NULL DEFAULT '',
+    baseline_confidence_threshold REAL NOT NULL,
+    default_department TEXT NOT NULL,
+    entries_json TEXT NOT NULL,
+    release_conditions_json TEXT NOT NULL,
+    version_digest TEXT NOT NULL,
+    basis_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS idx_threshold_versions_status
+    ON abstain_threshold_versions (status, version_seq);
 """
 
 
@@ -186,6 +243,16 @@ def load_clinical_policy(policy_path: str | Path | None = None) -> dict[str, Any
             "require_zero_revoked_citations": True,
             "require_zero_unauthorized_citations": True,
             "atomic_export_indent": 2,
+        },
+        "threshold_governance": {
+            "dept_min_sample_size": 12,
+            "dept_min_reject_count": 2,
+            "hospital_min_sample_size": 24,
+            "shrinkage_prior_strength": 10.0,
+            "max_shift_delta": 0.12,
+            "threshold_floor": 0.30,
+            "threshold_ceiling": 0.92,
+            "reject_quantile": 0.25,
         },
     }
 

@@ -21,6 +21,7 @@
 | 指南版本生效与废止中心 | 管理半开生效窗、隔离重叠版本、执行乐观锁热废止并刷新缓存失效摘要 | `POST /api/editions/revoke` | `src/clinical_rag_guard/edition_revocation_hub/revocation_engine.py` `src/clinical_rag_guard/edition_revocation_hub/contracts.py` `src/clinical_rag_guard/edition_revocation_hub/service.py` | `tests/test_edition_revocation_hub.py` |
 | 跨段落精排与校准拒识 | 拟合温度缩放校准概率、执行 OOD/弱证据拒答并逐句核验活跃引用 | `POST /api/evidence/rerank` | `src/clinical_rag_guard/evidence_cross_reranker/calibrated_reranker.py` `src/clinical_rag_guard/evidence_cross_reranker/contracts.py` `src/clinical_rag_guard/evidence_cross_reranker/service.py` | `tests/test_evidence_cross_reranker.py` |
 | 可溯源证据单审计台账 | 断言零废止零越权泄露、持久化拦截事件至 SQLite WAL 并原子导出 JSON | `GET /api/ledger/receipts` | `src/clinical_rag_guard/clinical_rag_ledger/receipt_auditor.py` `src/clinical_rag_guard/clinical_rag_ledger/contracts.py` `src/clinical_rag_guard/clinical_rag_ledger/service.py` | `tests/test_clinical_rag_ledger.py` |
+| 医生反馈拒答门槛治理（M8） | 幂等摄入医生采纳/驳回复核、按班次批次分层收缩校准科室拒答门限、单活动版本发布与晚到撤销隔离 | `POST /api/threshold/reviews` `POST /api/threshold/publish` `GET /api/threshold/active` | `src/clinical_rag_guard/abstain_threshold_hub/calibration_engine.py` `src/clinical_rag_guard/abstain_threshold_hub/contracts.py` `src/clinical_rag_guard/abstain_threshold_hub/service.py` | `tests/test_abstain_threshold_hub.py` `tests/test_abstain_threshold_calibration.py` `tests/test_abstain_threshold_e2e.py` |
 
 ## 3. 边界条件与可靠性设计
 
@@ -36,6 +37,9 @@
 | 多字节混排与偏移映射保真 | 中英混排、全角数字剂量（`２．５ｍｇ／ｄ`）、组合音标与 Emoji 切分后偏移漂移；直觉处理易导致：先做 NFKC 规范化再取索引，切回原文时字符位置整体错位 | 按字素簇逐字符维护 `norm_to_raw_spans` 映射表，确保每条切分片段与剂量实体 `raw_text[start:end]` 逐字吻合 | `src/clinical_rag_guard/guideline_clause_splitter/offset_segmenter.py:90` | `tests/test_guideline_clause_splitter.py::TestGuidelineClauseSplitter::test_unicode_fullwidth_combining_emoji_offset_alignment` |
 | 多路异构分数融合与位置纠偏 | BM25 与稠密语义分数尺度和分布异构且受历史曝光位置偏置影响；直觉处理易导致：原始分直接相加时某路放大 100 倍即完全垄断排序，新版低曝光条文被埋没 | 采用尺度不变的 RRF 秩融合与有界 IPS 逆倾向曝光纠偏，任意通道正数倍放缩均不改变融合排序 | `src/clinical_rag_guard/clinical_hybrid_search/rrf_fusion_engine.py:193` | `tests/test_clinical_hybrid_search.py::TestClinicalHybridSearch::test_rrf_ranking_is_invariant_under_100x_channel_scaling` |
 | 版本与参数变更缓存自动失效 | 多阶段缓存依赖成环或版本废止/超参变更后静默复用陈旧检索缓存；直觉处理易导致：指南已废止或调整检索参数后仍返回旧缓存中的失效条文 | 内置阶段图 DFS 环检测与 `code_version + edition_digest + acl_digest + config_digest` 复合失效键，上游任一变动即失效旧缓存 | `src/clinical_rag_guard/edition_revocation_hub/revocation_engine.py:146` | `tests/test_edition_revocation_hub.py::TestEditionRevocationHub::test_stage_dag_cycle_detection_and_composite_cache_invalidation` |
+| 小科室漏检 vs 小样本带偏的分组裁定 | 全院统一门限淹没小科室漏检，各科独立校准又被少量样本带偏；直觉处理易导致：在 2-3 条复核上剧烈调整门限 | 系统按样本量/驳回数自动裁定 `HOSPITAL_POOLED`/`DEPARTMENT_LOW_SIGNAL`/`DEPARTMENT_LOCAL`，以全院驳回率为先验锚做 Beta-二项收缩，叠加单班移动上限与硬边界 | `src/clinical_rag_guard/abstain_threshold_hub/calibration_engine.py:60` | `tests/test_abstain_threshold_calibration.py::TestCalibrationEngine::test_small_department_is_pooled_while_large_department_keeps_local_signal` |
+| 门槛版本单一活动与并发绑定 | 多版本同时被问答调用或发布瞬间并发回执绑定漂移；直觉处理易导致：同一科室相邻问答门限不一致、复核无法回溯实际门限 | 发布在单 WAL 事务内将旧活动版本置 `SUPERSEDED` 后插入唯一 `ACTIVE` 版本；问答开始即快照 `threshold_binding`（含版本摘要），回执持久化绑定 | `src/clinical_rag_guard/abstain_threshold_hub/service.py:380` | `tests/test_abstain_threshold_hub.py::TestAbstainThresholdHubService::test_concurrent_receipts_all_bind_to_one_consistent_active_version` |
+| 复核重传与晚到撤销 | 网络重传导致重复计数、发布后的撤销试图改写已生效门限；直觉处理易导致：台账被追溯篡改、已发回执与门限脱钩 | `review_id` 幂等键去重并拒绝冲突载荷；撤销仅修正未封存批次，封存后撤销仅写审计，已发布版本与既有回执不可改写 | `src/clinical_rag_guard/abstain_threshold_hub/service.py:250` | `tests/test_abstain_threshold_hub.py::TestAbstainThresholdHubService::test_revocation_after_publication_never_rewrites_version_or_existing_receipts` |
 
 ## 4. 核心不变式与一致性约束
 
@@ -43,6 +47,8 @@
 - 偏移不变量：任意指南切分条文与剂量实体满足 `raw_body[char_start:char_end] == raw_text`。
 - 尺度与数值不变量：BM25 通道放大 100 倍或缩小 0.01 倍时融合排序序列逐项相等；极端 Logits `±380` / `±600` 下 LogSumExp Softmax 相对高精度 `Decimal` 误差 `< 1e-9`。
 - 缓存失效不变量：任意指南废止、ACL 策略更新或检索超参变更均立即改变复合 `cache_key`，禁止陈旧命中。
+- 单活动门槛版本不变量：任意时刻 `abstain_threshold_versions` 中至多一个 `ACTIVE`（基线未发布前为 `BASELINE`）；每张问答回执的 `threshold_binding.version_id` 指向问答当刻实际使用的不可变版本，版本发布后摘要恒定。
+- 复核幂等与发布不可变不变量：相同 `review_id` 重传不重复计数；`RELEASE_BLOCKED`/`PUBLISHED` 批次封存后不可再校准，晚到撤销只追加审计，已发布门槛与既有回执零改写。
 
 ## 5. 运行边界与非目标范围
 

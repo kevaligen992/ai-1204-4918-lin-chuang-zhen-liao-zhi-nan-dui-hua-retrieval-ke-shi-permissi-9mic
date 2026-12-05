@@ -31,6 +31,12 @@ REGISTERED_ROUTES: tuple[dict[str, str], ...] = (
     {"method": "POST", "path": "/api/qa/ask", "description": "Full M1-M7 multi-turn doctor Q&A returning traceable receipt"},
     {"method": "GET", "path": "/api/ledger/receipts", "description": "M7 list persisted Q&A evidence receipts and interceptions"},
     {"method": "POST", "path": "/api/ledger/export", "description": "M7 atomic JSON export of clinical RAG ledger"},
+    {"method": "POST", "path": "/api/threshold/reviews", "description": "M8 ingest idempotent doctor accept/reject verdict into shift batch"},
+    {"method": "POST", "path": "/api/threshold/reviews/revoke", "description": "M8 revoke a late review record without rewriting published thresholds"},
+    {"method": "POST", "path": "/api/threshold/publish", "description": "M8 seal shift batch and publish the single active threshold version"},
+    {"method": "GET", "path": "/api/threshold/active", "description": "M8 inspect the active abstention threshold version and binding"},
+    {"method": "GET", "path": "/api/threshold/batches", "description": "M8 list calibration batches, release decisions, and per-group basis"},
+    {"method": "GET", "path": "/api/threshold/versions", "description": "M8 list all immutable threshold versions (baseline, active, superseded)"},
 )
 
 _DEFAULT_PIPELINE: ClinicalRagPipeline | None = None
@@ -70,6 +76,8 @@ def dispatch(
                 "journal_mode": pipe.db.journal_mode(),
                 "acl_digest": pipe.acl.compute_acl_digest(),
                 "edition_digest": pipe.edition_hub.compute_edition_digest(),
+                "threshold_version_id": pipe.threshold_hub.get_active_version().version_id,
+                "threshold_digest": pipe.threshold_hub.active_version_digest(),
                 "editions_total": len(pipe.edition_hub.list_editions()),
             },
         )
@@ -199,6 +207,53 @@ def dispatch(
         limit = int(body.get("limit", 200))
         summary = pipe.ledger.export_ledger_json(export_path, limit=limit)
         return 200, summary.to_dict()
+
+    if verb == "POST" and route == "/api/threshold/reviews":
+        required = ("review_id", "receipt_id", "review_decision", "shift_id")
+        missing = [key for key in required if not body.get(key)]
+        if missing:
+            return 400, {"error": f"Missing required fields: {', '.join(missing)}"}
+        result = pipe.submit_doctor_review(
+            review_id=str(body["review_id"]),
+            receipt_id=str(body["receipt_id"]),
+            review_decision=str(body["review_decision"]).upper(),
+            shift_id=str(body["shift_id"]),
+            reject_reason=str(body.get("reject_reason", "")),
+        )
+        status_code = 200 if result["accepted"] else (409 if result["duplicate"] else 422)
+        return status_code, result
+
+    if verb == "POST" and route == "/api/threshold/reviews/revoke":
+        if not body.get("review_id") or not body.get("reason"):
+            return 400, {"error": "review_id and reason are required"}
+        result = pipe.revoke_doctor_review(str(body["review_id"]), str(body["reason"]))
+        return 200 if result["accepted"] else 409, result
+
+    if verb == "POST" and route == "/api/threshold/publish":
+        if not body.get("shift_id"):
+            return 400, {"error": "shift_id is required"}
+        result = pipe.publish_shift_thresholds(str(body["shift_id"]))
+        return 200 if result["accepted"] else 409, result
+
+    if verb == "GET" and route == "/api/threshold/active":
+        active = pipe.threshold_hub.get_active_version()
+        department = (query_params.get("department") or [""])[0].upper()
+        payload = active.to_dict(include_basis=True)
+        if department:
+            payload["binding"] = pipe.threshold_hub.bind_for_department(department).to_dict()
+        return 200, payload
+
+    if verb == "GET" and route == "/api/threshold/batches":
+        return 200, {
+            "batch_count": len(pipe.threshold_hub.list_batches()),
+            "batches": [b.to_dict() for b in pipe.threshold_hub.list_batches()],
+        }
+
+    if verb == "GET" and route == "/api/threshold/versions":
+        return 200, {
+            "version_count": len(pipe.threshold_hub.list_versions()),
+            "versions": [v.to_dict() for v in pipe.threshold_hub.list_versions()],
+        }
 
     return 404, {"error": f"Route not found: {verb} {route}"}
 

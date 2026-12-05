@@ -1,0 +1,30 @@
+{
+  "dataset_id": "doctor_review_shift_feedback_2026Q4",
+  "description": "医生逐条回传的问答证据单采纳/驳回结论，按班次汇入拒答门槛校准。review_id 为幂等键；同一复核单重传不重复计数。",
+  "shifts": [
+    {
+      "shift_id": "SHIFT-2026-12-05-NIGHT",
+      "description": "夜班反馈：心内科样本充足且存在低置信度驳回；肿瘤科样本稀疏，应回退全院池化分组。",
+      "receipt_queries": [
+        {"department": "CARDIOLOGY", "query": "非瓣膜性房颤 利伐沙班 CrCl 38 mL/min 怎么减量？"},
+        {"department": "ENDOCRINOLOGY", "query": "eGFR 28 mL/min 二甲双胍还能用吗 首选什么SGLT2i？"},
+        {"department": "ONCOLOGY", "query": "CAR-T 2级CRS 托珠单抗剂量和24小时上限？"}
+      ],
+      "reviews": [
+        {"review_id": "REV-NIGHT-0001", "department": "CARDIOLOGY", "decision": "REJECT", "reject_reason": "漏检老年低体重减量条件", "confidence_hint": "low"},
+        {"review_id": "REV-NIGHT-0002", "department": "CARDIOLOGY", "decision": "ACCEPT", "reject_reason": "", "confidence_hint": "high"},
+        {"review_id": "REV-NIGHT-0003", "department": "CARDIOLOGY", "decision": "ACCEPT", "reject_reason": "", "confidence_hint": "high"},
+        {"review_id": "REV-NIGHT-0004", "department": "ENDOCRINOLOGY", "decision": "ACCEPT", "reject_reason": "", "confidence_hint": "high"},
+        {"review_id": "REV-NIGHT-0005", "department": "ENDOCRINOLOGY", "decision": "REJECT", "reject_reason": "未覆盖eGFR复查周期", "confidence_hint": "low"},
+        {"review_id": "REV-NIGHT-0006", "department": "ONCOLOGY", "decision": "ACCEPT", "reject_reason": "", "confidence_hint": "high"}
+      ]
+    },
+    {
+      "shift_id": "SHIFT-2026-12-06-DAY",
+      "description": "白班反馈：样本量低于全院发布门限，批次应被阻断且基线/现行版本继续生效。",
+      "reviews": [
+        {"review_id": "REV-DAY-0001", "department": "CARDIOLOGY", "decision": "REJECT", "reject_reason": "样本不足演示阻断", "confidence_hint": "low"}
+      ]
+    }
+  ]
+}

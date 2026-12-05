@@ -107,6 +107,7 @@ def compile_clinical_qa_receipt(
     answer_bundle: RerankedAnswerBundle,
     policy: LedgerPolicyConfig,
     created_at: str | None = None,
+    threshold_binding: dict[str, Any] | None = None,
 ) -> tuple[ClinicalQaReceipt, tuple[InterceptionAuditEvent, ...]]:
     """Compile a fully traceable ClinicalQaReceipt and enforce zero-leakage invariants."""
     timestamp = created_at or utc_now_iso()
@@ -160,5 +161,6 @@ def compile_clinical_qa_receipt(
         leakage_report=leakage,
         interception_counts=counts,
         created_at=timestamp,
+        threshold_binding=dict(threshold_binding or {}),
     )
     return receipt, events

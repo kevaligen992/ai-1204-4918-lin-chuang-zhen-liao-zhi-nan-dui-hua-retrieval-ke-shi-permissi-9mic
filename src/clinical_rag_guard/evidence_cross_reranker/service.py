@@ -52,15 +52,21 @@ class EvidenceCrossRerankerService:
         hits: tuple[RetrievedClauseHit, ...],
         snapshot: ActiveEditionSnapshot,
         clinical_domain_signal: float,
+        threshold_override: RerankerConfig | None = None,
     ) -> RerankedAnswerBundle:
-        """Rerank retrieved hits with active-edition defense-in-depth, OOD rejection, and citation checks."""
+        """Rerank retrieved hits with active-edition defense-in-depth, OOD rejection, and citation checks.
+
+        ``threshold_override`` carries the per-department abstention thresholds resolved from the
+        single active M8 threshold version; when omitted, the service's static policy config is used.
+        """
+        effective_config = threshold_override or self._config
         return rerank_and_ground_answer(
             query_text=query_text,
             hits=hits,
             snapshot=snapshot,
             clinical_domain_signal=clinical_domain_signal,
             temperature=self._temperature,
-            config=self._config,
+            config=effective_config,
         )
 
     def predict_calibrated_confidence(self, raw_logit: float) -> float:

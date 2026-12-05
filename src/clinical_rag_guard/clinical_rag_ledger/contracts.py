@@ -92,6 +92,7 @@ class ClinicalQaReceipt:
     leakage_report: LeakageAssertionReport
     interception_counts: dict[str, int]
     created_at: str
+    threshold_binding: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -118,6 +119,7 @@ class ClinicalQaReceipt:
             "coref_links": list(self.coref_links),
             "leakage_report": self.leakage_report.to_dict(),
             "interception_counts": dict(self.interception_counts),
+            "threshold_binding": dict(self.threshold_binding),
             "created_at": self.created_at,
         }
 

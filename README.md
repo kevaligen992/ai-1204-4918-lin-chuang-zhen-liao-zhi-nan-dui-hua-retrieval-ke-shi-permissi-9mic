@@ -17,6 +17,7 @@
 5. `edition_revocation_hub`（M5）：基于 SQLite WAL 的临床指南半开生效窗 `[effective_from, effective_until)` 管理、重叠版本隔离、乐观锁版本切换与复合缓存失效键生成。
 6. `evidence_cross_reranker`（M6）：跨段落证据精排、温度缩放校准（ECE 降低）、OOD 分布外拒识与逐句原文引用核验。
 7. `clinical_rag_ledger`（M7）：跨模块权限拦截与废止剔除审计、零泄露不变量断言、SQLite WAL 证据单落盘与原子 JSON 导出。
+8. `abstain_threshold_hub`（M8）：医生采纳/驳回复核的幂等摄入、班次批次累积、Beta-二项分层收缩的科室拒答门限校准、单活动门槛版本发布与晚到撤销隔离；每张问答回执绑定实际使用的门槛版本，台账导出附带本次发布依据。
 
 ## 快速运行
 
@@ -47,9 +48,25 @@ PYTHONPATH=src python3 -m clinical_rag_guard.cli --db ./clinical_rag.sqlite3 rev
   --expected-version 1 \
   --reason "药监安全更新废止旧版"
 
-# 查看并原子导出问答证据单台账
+# 查看并原子导出问答证据单台账（含 threshold_governance 发布依据与逐回执门槛绑定）
 PYTHONPATH=src python3 -m clinical_rag_guard.cli --db ./clinical_rag.sqlite3 ledger \
   --export-json ./exports/clinical_rag_ledger.json
+
+# 回传医生对某张回执的采纳/驳回结论（review_id 为幂等键，重传不重复计数，按班次累积）
+PYTHONPATH=src python3 -m clinical_rag_guard.cli --db ./clinical_rag.sqlite3 review \
+  --review-id REV-20261205-001 --receipt-id RCP-xxxx --decision REJECT \
+  --shift-id SHIFT-2026-12-05-NIGHT --reject-reason "漏检老年低体重减量条件"
+
+# 晚到撤销一条复核（仅未封存批次会被修正；已发布门槛与既有回执不改写）
+PYTHONPATH=src python3 -m clinical_rag_guard.cli --db ./clinical_rag.sqlite3 review-revoke \
+  --review-id REV-20261205-001 --reason "医生撤回复核单"
+
+# 封存班次批次并发布下一版拒答门槛（不满足全院样本/驳回门限时阻断，现行版本继续生效）
+PYTHONPATH=src python3 -m clinical_rag_guard.cli --db ./clinical_rag.sqlite3 threshold-publish \
+  --shift-id SHIFT-2026-12-05-NIGHT
+
+# 查看当前唯一活动门槛版本、分组层级与复核计数
+PYTHONPATH=src python3 -m clinical_rag_guard.cli --db ./clinical_rag.sqlite3 threshold-status
 ```
 
 ### 3. 启动 HTTP API 服务
@@ -65,6 +82,18 @@ docker compose up --build -d
 curl http://127.0.0.1:18218/healthz
 curl http://127.0.0.1:18218/routes
 ```
+
+M8 门槛治理 HTTP 端点（与 CLI 等价，均在同一 SQLite WAL 上事务化执行）：
+
+| 端点 | 作用 |
+| --- | --- |
+| `POST /api/threshold/reviews` | 幂等摄入医生 `ACCEPT/REJECT` 复核，自动归入班次开放批次 |
+| `POST /api/threshold/reviews/revoke` | 晚到撤销复核；封存批次只留审计，不回写已发布版本 |
+| `POST /api/threshold/publish` | 封存班次批次并发布唯一活动门槛版本（门限不满足返回 409 阻断） |
+| `GET /api/threshold/active?department=` | 查看活动版本及某科室生效门限绑定 |
+| `GET /api/threshold/batches` / `GET /api/threshold/versions` | 批次发布决定/分组依据与全部不可变版本 |
+
+校准分组与发布条件由系统自动裁定（见 `docs/SPEC.md` 2.6）：样本不足科室回退全院池化，充足且有驳回信号的科室保留本地信号并做 Beta-二项收缩；单班门限移动受 `max_shift_delta` 与上下界护栏约束。示例反馈数据见 `sample_data/doctor_shift_review_feedback.json`。
 
 ## 规格与深度文档
 
